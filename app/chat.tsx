@@ -5,14 +5,13 @@ import {
   TextInput,
   TouchableOpacity,
   StyleSheet,
-  ScrollView,
-  KeyboardAvoidingView,
+  FlatList,
   Platform,
-  ActivityIndicator,
   SafeAreaView,
-  StatusBar,
+  KeyboardAvoidingView,
   Animated,
   Easing,
+  Keyboard,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, useRouter, useLocalSearchParams } from 'expo-router';
@@ -29,7 +28,10 @@ export default function ChatScreen() {
   const [inputText, setInputText] = useState('');
   const [isTyping, setIsTyping] = useState(false);
   const [showWelcome, setShowWelcome] = useState(true);
-  const scrollViewRef = useRef<ScrollView>(null);
+
+  const flatListRef = useRef<FlatList<Message>>(null);
+  const inputRef = useRef<TextInput>(null);
+
   const router = useRouter();
   const params = useLocalSearchParams();
   const videoId = params.video_id as string | undefined;
@@ -43,290 +45,174 @@ export default function ChatScreen() {
   const dot2Animation = useRef(new Animated.Value(0)).current;
   const dot3Animation = useRef(new Animated.Value(0)).current;
 
-  // Suggestions for the welcome screen
-  const suggestions = videoId 
-    ? [
-        'Explain this video to me',
-        'Summarize the main points',
-        'What should I learn next?'
-      ]
-    : [
-        'What can you help me with?',
-        'How do I create videos?',
-        'Recommend me some videos'
-      ];
-
-  // Function to send a message
   const sendMessage = async (text: string) => {
     if (!text.trim()) return;
 
-    // Add user message to the chat
     const userMessage: Message = {
       id: Date.now().toString(),
-      text: text,
+      text,
       isUser: true,
     };
-    
-    setMessages((prevMessages) => [...prevMessages, userMessage]);
+    setMessages(prev => [...prev, userMessage]);
     setInputText('');
     setShowWelcome(false);
     setIsTyping(true);
 
     try {
-      // Send message to API with video_id if available
       const response = await sendChatMessage(text, videoId);
-      
-      // Add bot response to chat
       const botMessage: Message = {
         id: (Date.now() + 1).toString(),
-        text: response.response || 'Sorry, I couldn\'t process that request.',
+        text: response?.response || "Sorry, couldn't process that request.",
         isUser: false,
       };
-      
-      setMessages((prevMessages) => [...prevMessages, botMessage]);
+      setMessages(prev => [...prev, botMessage]);
     } catch (error) {
       console.error('Error sending message:', error);
-      
-      // Add error message
       const errorMessage: Message = {
         id: (Date.now() + 1).toString(),
-        text: 'Sorry, I had trouble processing your request. Please try again.',
+        text: 'Sorry, had trouble processing your request. Please try again.',
         isUser: false,
       };
-      
-      setMessages((prevMessages) => [...prevMessages, errorMessage]);
+      setMessages(prev => [...prev, errorMessage]);
     } finally {
       setIsTyping(false);
     }
   };
 
-  // Handle suggestion click
-  const handleSuggestion = (suggestion: string) => {
-    sendMessage(suggestion);
-  };
-
-  // Animate typing dots
   useEffect(() => {
-    if (isTyping) {
-      // Create animation sequence for each dot
-      const animateDots = () => {
-        Animated.loop(
-          Animated.parallel([
-            Animated.sequence([
-              Animated.timing(dot1Animation, {
-                toValue: 1,
-                duration: 400,
-                easing: Easing.ease,
-                useNativeDriver: true,
-              }),
-              Animated.timing(dot1Animation, {
-                toValue: 0,
-                duration: 400,
-                easing: Easing.ease,
-                useNativeDriver: true,
-              }),
-            ]),
-            Animated.sequence([
-              Animated.delay(200),
-              Animated.timing(dot2Animation, {
-                toValue: 1,
-                duration: 400,
-                easing: Easing.ease,
-                useNativeDriver: true,
-              }),
-              Animated.timing(dot2Animation, {
-                toValue: 0,
-                duration: 400,
-                easing: Easing.ease,
-                useNativeDriver: true,
-              }),
-            ]),
-            Animated.sequence([
-              Animated.delay(400),
-              Animated.timing(dot3Animation, {
-                toValue: 1,
-                duration: 400,
-                easing: Easing.ease,
-                useNativeDriver: true,
-              }),
-              Animated.timing(dot3Animation, {
-                toValue: 0,
-                duration: 400,
-                easing: Easing.ease,
-                useNativeDriver: true,
-              }),
-            ]),
-          ])
-        ).start();
-      };
-
-      animateDots();
-    } else {
-      // Reset animations when not typing
+    if (!isTyping) {
       dot1Animation.setValue(0);
       dot2Animation.setValue(0);
       dot3Animation.setValue(0);
+      return;
     }
-  }, [isTyping]);
+    Animated.loop(
+      Animated.parallel([
+        Animated.sequence([
+          Animated.timing(dot1Animation, { toValue: 1, duration: 400, easing: Easing.ease, useNativeDriver: true }),
+          Animated.timing(dot1Animation, { toValue: 0, duration: 400, easing: Easing.ease, useNativeDriver: true }),
+        ]),
+        Animated.sequence([
+          Animated.delay(200),
+          Animated.timing(dot2Animation, { toValue: 1, duration: 400, easing: Easing.ease, useNativeDriver: true }),
+          Animated.timing(dot2Animation, { toValue: 0, duration: 400, easing: Easing.ease, useNativeDriver: true }),
+        ]),
+        Animated.sequence([
+          Animated.delay(400),
+          Animated.timing(dot3Animation, { toValue: 1, duration: 400, easing: Easing.ease, useNativeDriver: true }),
+          Animated.timing(dot3Animation, { toValue: 0, duration: 400, easing: Easing.ease, useNativeDriver: true }),
+        ]),
+      ])
+    ).start();
+  }, [isTyping, dot1Animation, dot2Animation, dot3Animation]);
 
-  // Scroll to bottom when messages change
   useEffect(() => {
-    if (scrollViewRef.current) {
-      setTimeout(() => {
-        scrollViewRef.current?.scrollToEnd({ animated: true });
+    if (flatListRef.current && messages.length > 0) {
+      // Allow layout to settle before scrolling
+      const t = setTimeout(() => {
+        flatListRef.current?.scrollToEnd({ animated: true });
       }, 100);
+      return () => clearTimeout(t);
     }
   }, [messages, isTyping]);
+
+  const renderItem = ({ item }: { item: Message }) => {
+    return (
+      <View style={[styles.messageContainer, item.isUser ? styles.userMessage : styles.botMessage]}>
+        <Text style={[styles.messageText, item.isUser ? styles.userMessageText : styles.botMessageText]}>
+          {item.text}
+        </Text>
+      </View>
+    );
+  };
+
+  const typingBubble = (
+    <View style={styles.typingIndicator}>
+      <View style={styles.dotContainer}>
+        <Animated.View
+          style={[
+            styles.dot,
+            { opacity: dot1Animation.interpolate({ inputRange: [0, 1], outputRange: [0.3, 1] }) },
+          ]}
+        />
+        <Animated.View
+          style={[
+            styles.dot,
+            { opacity: dot2Animation.interpolate({ inputRange: [0, 1], outputRange: [0.3, 1] }) },
+          ]}
+        />
+        <Animated.View
+          style={[
+            styles.dot,
+            { opacity: dot3Animation.interpolate({ inputRange: [0, 1], outputRange: [0.3, 1] }) },
+          ]}
+        />
+      </View>
+    </View>
+  );
+
+  const headerHeightOffset = Platform.OS === 'ios' ? 90 : 70;
 
   return (
     <SafeAreaView style={styles.container}>
       <Stack.Screen
         options={{
-          headerTitle: videoId ? 'NAIDU - Video Assistant' : 'NAIDU',
-          headerStyle: {
-            backgroundColor: '#202020',
-          },
-          headerTintColor: '#58e2bd',
+          headerShown: true,
+          title: '',
+          headerStyle: { backgroundColor: '#121212' },
+          headerTintColor: '#fff',
           headerLeft: () => (
-            <TouchableOpacity
-              onPress={() => router.back()}
-              style={{ marginLeft: 10 }}
-            >
-              <Ionicons name="arrow-back" size={24} color="#58e2bd" />
+            <TouchableOpacity onPress={() => router.back()} style={{ marginLeft: 10 }}>
+              <Ionicons name="arrow-back" size={24} color="#fff" />
             </TouchableOpacity>
           ),
         }}
       />
-      
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         style={styles.keyboardAvoidView}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={headerHeightOffset}
       >
-        <ScrollView
-          ref={scrollViewRef}
-          style={styles.chatContainer}
-          contentContainerStyle={styles.chatContent}
-        >
-          {showWelcome ? (
-            <View style={styles.welcomeContainer}>
-              <View style={styles.robotAvatar}>
-                <Ionicons name="hardware-chip" size={48} color="#58e2bd" />
-              </View>
-              <Text style={styles.welcomeTitle}>Hey there! I'm NAIDU</Text>
-              <Text style={styles.welcomeText}>
-                {videoId 
-                  ? "I can help you understand this video better. What would you like to know about it?"
-                  : "I'm your friendly AI learning companion, here to help you navigate through Knowble's educational content. What can I help you with today?"}
-              </Text>
-              <Text style={styles.welcomeText}>Try asking me something like:</Text>
-              <View style={styles.suggestionPills}>
-                {suggestions.map((suggestion, index) => (
-                  <TouchableOpacity
-                    key={index}
-                    style={styles.suggestionPill}
-                    onPress={() => handleSuggestion(suggestion)}
-                  >
-                    <Text style={styles.suggestionText}>{suggestion}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-          ) : (
-            <>
-              {messages.map((message) => (
-                <View
-                  key={message.id}
-                  style={[
-                    styles.messageContainer,
-                    message.isUser ? styles.userMessage : styles.botMessage,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.messageText,
-                      message.isUser ? styles.userMessageText : styles.botMessageText,
-                    ]}
-                  >
-                    {message.text}
-                  </Text>
-                </View>
-              ))}
-              {isTyping && (
-                <View style={styles.typingIndicator}>
-                  <Text style={styles.typingText}>NAIDU is thinking</Text>
-                  <View style={styles.dotContainer}>
-                    <Animated.View 
-                      style={[
-                        styles.dot,
-                        {
-                          transform: [
-                            { 
-                              translateY: dot1Animation.interpolate({
-                                inputRange: [0, 1],
-                                outputRange: [0, -5]
-                              })
-                            }
-                          ]
-                        }
-                      ]} 
-                    />
-                    <Animated.View 
-                      style={[
-                        styles.dot,
-                        {
-                          transform: [
-                            { 
-                              translateY: dot2Animation.interpolate({
-                                inputRange: [0, 1],
-                                outputRange: [0, -5]
-                              })
-                            }
-                          ]
-                        }
-                      ]} 
-                    />
-                    <Animated.View 
-                      style={[
-                        styles.dot,
-                        {
-                          transform: [
-                            { 
-                              translateY: dot3Animation.interpolate({
-                                inputRange: [0, 1],
-                                outputRange: [0, -5]
-                              })
-                            }
-                          ]
-                        }
-                      ]} 
-                    />
-                  </View>
-                </View>
-              )}
-            </>
-          )}
-        </ScrollView>
+        {showWelcome ? (
+          <View style={styles.welcomeWrapper}>
+            <Text style={styles.welcomeTitle}>NAIDU</Text>
+            <Text style={styles.welcomeSubtitle}>How can I help you today?</Text>
+          </View>
+        ) : (
+          <FlatList
+            ref={flatListRef}
+            data={isTyping ? [...messages, { id: 'typing', text: '', isUser: false } as Message] : messages}
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={[styles.messageList, { paddingBottom: 16 }]}
+            ListFooterComponent={isTyping ? typingBubble : null}
+            renderItem={renderItem}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+          />
+        )}
 
         <View style={styles.inputContainer}>
-          <TextInput
-            style={styles.input}
-            value={inputText}
-            onChangeText={setInputText}
-            placeholder="Type your message..."
-            placeholderTextColor="#999"
-            multiline
-          />
-          <TouchableOpacity
-            style={styles.sendButton}
-            onPress={() => sendMessage(inputText)}
-            disabled={!inputText.trim()}
-          >
-            <Ionicons
-              name="send"
-              size={20}
-              color={inputText.trim() ? '#000' : '#666'}
+          <View style={styles.inputWrapper}>
+            <TextInput
+              ref={inputRef}
+              style={styles.input}
+              value={inputText}
+              onChangeText={setInputText}
+              placeholder="Message NAIDU..."
+              placeholderTextColor="#8e8e8e"
+              multiline
+              returnKeyType="send"
+              onSubmitEditing={() => sendMessage(inputText)}
+              blurOnSubmit={false}
             />
-          </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.sendButton, !inputText.trim() && styles.sendButtonDisabled]}
+              onPress={() => sendMessage(inputText)}
+              disabled={!inputText.trim()}
+            >
+              <Ionicons name="arrow-up" size={20} color={inputText.trim() ? '#000' : '#8e8e8e'} />
+            </TouchableOpacity>
+          </View>
         </View>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -334,151 +220,45 @@ export default function ChatScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#121212',
-  },
-  keyboardAvoidView: {
-    flex: 1,
-  },
-  chatContainer: {
-    flex: 1,
-    backgroundColor: '#121212',
-  },
-  chatContent: {
-    flexGrow: 1,
-    padding: 16,
-  },
-  messageContainer: {
-    maxWidth: '80%',
-    marginBottom: 16,
-    padding: 12,
-    borderRadius: 16,
-  },
-  userMessage: {
-    alignSelf: 'flex-end',
-    backgroundColor: '#58e2bd',
-    borderBottomRightRadius: 4,
-  },
-  botMessage: {
-    alignSelf: 'flex-start',
-    backgroundColor: '#1e1e1e',
-    borderBottomLeftRadius: 4,
-    borderLeftWidth: 3,
-    borderLeftColor: '#58e2bd',
-  },
-  messageText: {
-    fontSize: 16,
-  },
-  userMessageText: {
-    color: '#000',
-  },
-  botMessageText: {
-    color: '#fff',
-  },
+  container: { flex: 1, backgroundColor: '#121212' },
+  keyboardAvoidView: { flex: 1 },
+  messageList: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 8 },
+  messageContainer: { maxWidth: '80%', marginBottom: 16, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 18 },
+  userMessage: { alignSelf: 'flex-end', backgroundColor: '#2f2f2f' },
+  botMessage: { alignSelf: 'flex-start', backgroundColor: '#1e1e1e' },
+  messageText: { fontSize: 15, lineHeight: 20 },
+  userMessageText: { color: '#fff' },
+  botMessageText: { color: '#ececec' },
   inputContainer: {
-    flexDirection: 'row',
-    padding: 12,
-    backgroundColor: '#1e1e1e',
-    borderTopWidth: 1,
-    borderTopColor: '#333',
-  },
-  input: {
-    flex: 1,
-    backgroundColor: '#2a2a2a',
-    borderRadius: 24,
     paddingHorizontal: 16,
-    paddingVertical: 10,
-    color: '#fff',
-    marginRight: 8,
-    maxHeight: 100,
+    paddingVertical: 12,
+    paddingBottom: Platform.OS === 'ios' ? 12 : 12,
+    backgroundColor: '#121212',
   },
-  sendButton: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: '#58e2bd',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  typingIndicator: {
+  inputWrapper: {
     flexDirection: 'row',
     alignItems: 'center',
+    backgroundColor: '#2f2f2f',
+    borderRadius: 26,
+    paddingLeft: 16,
+    paddingRight: 4,
+    paddingVertical: 4,
+  },
+  input: { flex: 1, color: '#fff', fontSize: 15, maxHeight: 100, paddingVertical: 10, paddingRight: 8 },
+  sendButton: { width: 32, height: 32, borderRadius: 16, backgroundColor: '#fff', justifyContent: 'center', alignItems: 'center' },
+  sendButtonDisabled: { backgroundColor: '#2f2f2f' },
+  typingIndicator: {
     alignSelf: 'flex-start',
     backgroundColor: '#1e1e1e',
-    paddingVertical: 8,
+    paddingVertical: 12,
     paddingHorizontal: 16,
-    borderRadius: 16,
-    borderBottomLeftRadius: 4,
+    borderRadius: 18,
     marginBottom: 16,
-    borderLeftWidth: 3,
-    borderLeftColor: '#58e2bd',
+    marginLeft: 16,
   },
-  typingText: {
-    color: '#58e2bd',
-    marginRight: 8,
-  },
-  dotContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  dot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: '#58e2bd',
-    marginHorizontal: 2,
-    opacity: 0.7,
-  },
-  welcomeContainer: {
-    alignItems: 'center',
-    padding: 24,
-    backgroundColor: 'rgba(30, 30, 30, 0.9)',
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: '#333',
-    marginTop: 20,
-  },
-  robotAvatar: {
-    width: 100,
-    height: 100,
-    borderRadius: 50,
-    backgroundColor: 'rgba(88, 226, 189, 0.1)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 20,
-    borderWidth: 2,
-    borderColor: '#58e2bd',
-  },
-  welcomeTitle: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    color: '#58e2bd',
-    marginBottom: 16,
-  },
-  welcomeText: {
-    fontSize: 16,
-    color: '#ccc',
-    textAlign: 'center',
-    marginBottom: 16,
-    lineHeight: 22,
-  },
-  suggestionPills: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'center',
-    marginTop: 8,
-  },
-  suggestionPill: {
-    backgroundColor: 'rgba(88, 226, 189, 0.1)',
-    paddingVertical: 8,
-    paddingHorizontal: 16,
-    borderRadius: 20,
-    margin: 4,
-    borderWidth: 1,
-    borderColor: 'rgba(88, 226, 189, 0.3)',
-  },
-  suggestionText: {
-    color: '#fff',
-  },
-}); 
+  dotContainer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
+  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#ececec', marginHorizontal: 2 },
+  welcomeWrapper: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 24, paddingBottom: 100 },
+  welcomeTitle: { fontSize: 32, fontWeight: '600', color: '#fff', marginBottom: 12, textAlign: 'center' },
+  welcomeSubtitle: { fontSize: 16, color: '#8e8e8e', textAlign: 'center', marginBottom: 32 },
+});

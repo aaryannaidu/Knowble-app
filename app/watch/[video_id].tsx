@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { View, Text, StyleSheet, Image, TouchableOpacity, ActivityIndicator, Dimensions, Alert, Animated, FlatList, ScrollView} from 'react-native';
 import { Slider } from '@miblanchard/react-native-slider';
 import { BlurView } from 'expo-blur';
@@ -412,9 +412,10 @@ const VideoPlayer = ({ video, isActive, onUpdateLike, onUpdateSave, onComment, o
   const [isDescriptionSheetOpen, setIsDescriptionSheetOpen] = useState(false);
   
   // Video progress state for slider
-  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [duration, setDuration] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
-  const [validDuration, setValidDuration] = useState<number>(0);
+  const [sliderValue, setSliderValue] = useState(0);
+  const [isScrubbing, setIsScrubbing] = useState(false);
 
   // Transient controls state
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -426,68 +427,55 @@ const VideoPlayer = ({ video, isActive, onUpdateLike, onUpdateSave, onComment, o
   const screenHeight = Dimensions.get('window').height;
 
   // Get video URL
-  const videoUrl = useMemo(() => {
-    let url = video.video_file_url || (video.video_file && typeof video.video_file === 'string' ? video.video_file : null);
-    if (url && url.startsWith('http:')) {
-      url = url.replace('http:', 'https:');
-    }
-    if (!url) {
-      url = MOCK_VIDEOS[0].video_file_url || '';
-    }
-    return url;
-  }, [video]);
+  const videoUrl = video.video_file_url;
 
   // expo-video player
   const player = useVideoPlayer(videoUrl, player => {
     player.loop = true;
     player.muted = isMuted;
-    // Update more frequently for smoother tracking
-    player.timeUpdateEventInterval = 0.1; // 100ms updates for smoother UI
+    player.timeUpdateEventInterval = 0.5; // Update every 500ms
   });
 
-  // Listen to time updates and sync slider when not scrubbing
-  useEventListener(player, 'timeUpdate', (payload) => {
-    // Skip updates while scrubbing to avoid conflicts
-    if (!isScrubbing && payload && typeof payload.currentTime === 'number') {
-      const time = payload.currentTime;
-      // Only update if time is valid and positive
-      if (time >= 0 && !isNaN(time) && isFinite(time)) {
+  // Keep duration & current time in sync with player
+  // Reference to track last update time
+  const lastUpdateRef = useRef(0);
+
+  // Keep duration & current time in sync with player
+  useEventListener(player, 'timeUpdate', (evt) => {
+    const now = Date.now();
+    
+    // Always update duration when available
+    if (player.duration && player.duration > 0 && isFinite(player.duration) && duration !== player.duration) {
+      console.log('Duration updated:', player.duration);
+      setDuration(player.duration);
+    }
+    
+    // Only update currentTime from player when not actively scrubbing
+    // And throttle updates to every 250ms to prevent excessive re-renders
+    if (!isScrubbing && evt.currentTime != null && evt.currentTime >= 0) {
+      if (now - lastUpdateRef.current > 250) {
+        const time = evt.currentTime;
         setCurrentTime(time);
-        
-        // Try to capture duration from player if we don't have it yet
-        if (validDuration === 0 && player.duration > 0 && isFinite(player.duration)) {
-          setValidDuration(player.duration);
-        }
+        setSliderValue(time); // Keep slider in sync when not scrubbing
+        lastUpdateRef.current = now;
       }
     }
   });
-  
-  // Reset on source load and capture initial duration
-  useEventListener(player, 'sourceLoad', (payload) => {
-    // Reset state
-    setCurrentTime(0);
-    setIsScrubbing(false);
-    
-    // Validate duration - check if it's a valid positive finite number
-    if (payload && typeof payload.duration === 'number' && 
-        payload.duration > 0 && 
-        isFinite(payload.duration) && 
-        !isNaN(payload.duration)) {
-      setValidDuration(payload.duration);
-      console.log('Video loaded with valid duration:', payload.duration.toFixed(2), 'seconds');
-    } else {
-      console.warn('Invalid duration in sourceLoad, will try to get it later');
-      setValidDuration(0);
-    }
-  });
-  
-  // Also listen to status changes to capture duration when video is ready
-  useEventListener(player, 'statusChange', ({ status }) => {
-    if (status === 'readyToPlay' && validDuration === 0) {
-      // Try to get duration when video is ready to play
-      if (player.duration > 0 && isFinite(player.duration) && !isNaN(player.duration)) {
-        setValidDuration(player.duration);
-        console.log('Duration captured from readyToPlay status:', player.duration.toFixed(2), 'seconds');
+  // Try to capture duration early from sourceLoad event
+  useEventListener(player, 'statusChange', (status) => {
+    console.log('Player status changed:', status.status);
+    if (status.status === 'readyToPlay') {
+      if (player.duration && player.duration > 0 && isFinite(player.duration)) {
+        setDuration(player.duration);
+        console.log('Duration ready:', player.duration.toFixed(2), 'seconds');
+      } else {
+        // Fallback: try to get duration after a short delay
+        setTimeout(() => {
+          if (player.duration && player.duration > 0 && isFinite(player.duration)) {
+            setDuration(player.duration);
+            console.log('Duration captured after delay:', player.duration.toFixed(2), 'seconds');
+          }
+        }, 500);
       }
     }
   });
@@ -551,55 +539,34 @@ const VideoPlayer = ({ video, isActive, onUpdateLike, onUpdateSave, onComment, o
     return '00:00';
   };
 
-  // Handle slider value change during scrubbing
-  const handleSliderChange = (value: number | number[]) => {
-    if (!isScrubbing || validDuration === 0) return;
-    
+  // Seek video when slider released
+  // Seek video when slider released
+  // Seek video when slider released
+  const handleSlidingComplete = useCallback((value: number | number[]) => {
     const newTime = Array.isArray(value) ? value[0] : value;
-    // Clamp to valid range
-    const clampedTime = Math.max(0, Math.min(newTime, validDuration));
-    // Only update display time during scrubbing, don't actually seek yet
-    setCurrentTime(clampedTime);
-  };
-
-  // Start scrubbing
-  const handleSlidingStart = () => {
-    if (validDuration === 0) return; // Don't allow scrubbing if duration is invalid
-    setIsScrubbing(true);
-    showControlsTemporarily(5000);
-  };
-
-  // Seek to the selected position when user releases the slider
-  const handleSlidingComplete = (value: number | number[]) => {
-    // Don't seek if duration is invalid
-    if (validDuration === 0) {
-      console.warn('Cannot seek: duration not available yet');
-      setIsScrubbing(false);
-      return;
+    
+    console.log('Seeking to:', newTime);
+    setIsScrubbing(false);
+    
+    // Only seek if we have a valid duration
+    if (duration > 0) {
+      const clampedTime = Math.max(0, Math.min(newTime, duration));
+      
+      try {
+        // Directly set currentTime on the player
+        player.currentTime = clampedTime;
+        setCurrentTime(clampedTime);
+        setSliderValue(clampedTime);
+      } catch (error) {
+        console.error('Error seeking video:', error);
+        // Fallback: update state anyway
+        setCurrentTime(clampedTime);
+        setSliderValue(clampedTime);
+      }
     }
     
-    const seekTime = Array.isArray(value) ? value[0] : value;
-    
-    // Ensure time is within bounds
-    const clampedTime = Math.max(0, Math.min(seekTime, validDuration));
-    
-    try {
-      // Log the seek operation
-      console.log(`Seeking to ${clampedTime.toFixed(2)}s of ${validDuration.toFixed(2)}s`);
-      
-      // Seek the video - this is the crucial operation that moves the video position
-      player.currentTime = clampedTime;
-      
-      // Update UI state
-      setCurrentTime(clampedTime);
-    } catch (error) {
-      console.error('Error seeking:', error);
-    } finally {
-      // Always exit scrubbing mode
-      setIsScrubbing(false);
-      showControlsTemporarily();
-    }
-  };
+    showControlsTemporarily();
+  }, [duration, player, showControlsTemporarily]);
 
   // Sync local state with incoming props
   useEffect(() => {
@@ -623,10 +590,11 @@ const VideoPlayer = ({ video, isActive, onUpdateLike, onUpdateSave, onComment, o
     setHasViewCounted(false); // Reset view counting for new video
   }, [video.id]);
   // Auto play/pause based on active state
+// Auto play/pause based on active state
   useEffect(() => {
     if (isActive) {
       setCurrentTime(0);
-      setValidDuration(0); // Reset duration when switching videos
+      setSliderValue(0);
       setIsScrubbing(false);
       setTimeout(() => {
         try { player.play(); } catch {}
@@ -650,7 +618,7 @@ const VideoPlayer = ({ video, isActive, onUpdateLike, onUpdateSave, onComment, o
 
     // Start timer if video is active, playing, and view hasn't been counted yet
     if (isActive && isPlaying && !hasViewCounted) {
-      console.log(`Starting 4-second view count timer for video ${video.id}`);
+      console.log(`Starting 2-second view count timer for video ${video.id}`);
       viewCountTimerRef.current = setTimeout(async () => {
         try {
           console.log(`Incrementing view count for video ${video.id}`);
@@ -670,7 +638,7 @@ const VideoPlayer = ({ video, isActive, onUpdateLike, onUpdateSave, onComment, o
           // Still mark as counted to prevent repeated attempts
           setHasViewCounted(true);
         }
-      }, 4000); // 4 seconds
+      }, 2000); // 4 seconds
     }
 
     // Cleanup function
@@ -818,7 +786,6 @@ const VideoPlayer = ({ video, isActive, onUpdateLike, onUpdateSave, onComment, o
         style={styles.video}
         player={player}
         nativeControls={false}
-        allowsPictureInPicture
         contentFit="contain"
       />
 
@@ -872,32 +839,41 @@ const VideoPlayer = ({ video, isActive, onUpdateLike, onUpdateSave, onComment, o
         {/* Bottom content overlay */}
         <BlurView intensity={22} tint="dark" style={[styles.bottomOverlay, { paddingBottom: (insets.bottom || 0) + 10 }]}>
           {/* Custom Progress Slider */}
-          {validDuration > 0 && (
-            <View style={styles.progressContainer}>
-              <Slider
-                containerStyle={styles.slider}
-                minimumValue={0}
-                maximumValue={validDuration}
-                value={Math.min(currentTime, validDuration)}
-                onValueChange={handleSliderChange}
-                onSlidingStart={handleSlidingStart}
-                onSlidingComplete={handleSlidingComplete}
-                minimumTrackTintColor="#FFFFFF"
-                maximumTrackTintColor="rgba(255, 255, 255, 0.3)"
-                thumbStyle={styles.sliderThumb}
-                trackStyle={styles.sliderTrack}
-                thumbTouchSize={{ width: 40, height: 40 }}
-                animateTransitions={!isScrubbing}
-                disabled={validDuration === 0}
-                renderThumbComponent={() => (
-                  <View style={styles.customThumb} />
-                )}
-              />
-              <Text style={[styles.timeText, styles.highContrastText]}>
-                {formatTime(currentTime)} / {formatTime(validDuration)}
-              </Text>
-            </View>
-          )}
+          {/* Custom Progress Slider */}
+          <View style={styles.progressContainer}>
+            <Slider
+              key={`slider-${video.id}`}
+              containerStyle={styles.slider}
+              value={sliderValue}
+              minimumValue={0}
+              maximumValue={duration > 0 ? duration : 100}
+              step={0.1}
+              onSlidingStart={() => {
+                console.log('Sliding started at:', sliderValue);
+                setIsScrubbing(true);
+                showControlsTemporarily(10000);
+              }}
+              onValueChange={(value) => {
+                const newTime = Array.isArray(value) ? value[0] : value;
+                console.log('Slider value changed to:', newTime);
+                setSliderValue(newTime);
+                setCurrentTime(newTime);
+              }}
+              onSlidingComplete={handleSlidingComplete}
+              minimumTrackTintColor="#FFFFFF"
+              maximumTrackTintColor="rgba(255, 255, 255, 0.3)"
+              thumbStyle={styles.sliderThumb}
+              trackStyle={styles.sliderTrack}
+              thumbTouchSize={{ width: 40, height: 40 }}
+              disabled={duration <= 0}
+              renderThumbComponent={() => (
+                <View style={styles.customThumb} />
+              )}
+            />
+            <Text style={[styles.timeText, styles.highContrastText]}>
+              {formatTime(currentTime)}{duration > 0 ? ` / ${formatTime(duration)}` : ''}
+            </Text>
+          </View>
           {/* Channel info */}
           <TouchableOpacity 
             style={styles.channelInfo}
@@ -1592,3 +1568,4 @@ const styles = StyleSheet.create({
     lineHeight: 22,
   },
 });
+
